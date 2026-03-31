@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-contract CreateInvoice {
+import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+
+contract CreateInvoiceERC20 {
     enum Status { Pending, Paid, Cancelled }
 
     struct Invoice {
@@ -19,8 +21,7 @@ contract CreateInvoice {
     event InvoiceCreated(uint256 id, address merchant, uint256 cost);
     event InvoicePaid(uint256 id, address payer, uint256 amount);
     event InvoiceCancelled(uint256 id);
-    event InvoiceStatusChecked(uint256 id, Status status);
-    event InvoiceMerchantChecked(address merchant, uint256[] invoiceIds);
+    event FeePercentUpdated(uint256 newFeePercent);
 
     mapping(uint256 => Invoice) public invoices;
     mapping(address => uint256[]) public merchantInvoices;
@@ -29,15 +30,23 @@ contract CreateInvoice {
 
     address public owner;
     uint256 public feePercent = 2; // 2%
+    IERC20 public paymentToken;
 
-    constructor() {
-        owner = msg.sender;
+    modifier onlyOwner() {
+        require(msg.sender == owner, "Only owner can perform this action");
+        _;
     }
 
-    function setFeepercent(uint256 newFeePercent) public {
-        require(msg.sender == owner, "Only owner can set fee percent");
-        require(newFeePercent <= 100, "Fee percent cannot exceed 100");
+    constructor(address tokenAddress) {
+        owner = msg.sender;
+        paymentToken = IERC20(tokenAddress);
+    }
+
+    function setFeePercent(uint256 newFeePercent) public onlyOwner {
+        require(newFeePercent <= 20, "Fee too high");
         feePercent = newFeePercent;
+
+        emit FeePercentUpdated(newFeePercent);
     }
 
     function createInvoice(
@@ -64,69 +73,66 @@ contract CreateInvoice {
             status: Status.Pending
         });
 
-        merchantInvoices[msg.sender].push(invoiceId)
+        merchantInvoices[msg.sender].push(invoiceId);
 
         emit InvoiceCreated(invoiceId, msg.sender, cost);
     }
 
-    function payInvoice(uint256 invoiceId) public payable {
+    function payInvoice(uint256 invoiceId) public {
         Invoice storage invoice = invoices[invoiceId];
 
         require(invoice.id != 0, "Invoice does not exist");
         require(msg.sender != invoice.merchant, "Merchant cannot pay own invoice");
         require(invoice.status == Status.Pending, "Invoice is not pending");
         require(block.timestamp < invoice.expirationTime, "Invoice has expired");
-        require(msg.value == invoice.cost, "Incorrect payment amount");
+
+        uint256 fee = (invoice.cost * feePercent) / 100;
+        uint256 merchantAmount = invoice.cost - fee;
+
+        bool pulled = paymentToken.transferFrom(msg.sender, address(this), invoice.cost);
+        require(pulled, "Token payment failed");
+
+        bool ownerPaid = paymentToken.transfer(owner, fee);
+        require(ownerPaid, "Fee transfer failed");
+
+        bool merchantPaid = paymentToken.transfer(invoice.merchant, merchantAmount);
+        require(merchantPaid, "Merchant transfer failed");
 
         invoice.payer = msg.sender;
         invoice.paidAt = block.timestamp;
         invoice.status = Status.Paid;
 
-        uint256 fee = (invoice.cost * feePercent) / 100;
-        uint256 merchantAmount = invoice.cost - fee;
-
-        payable(owner).transfer(fee);
-        payable(invoice.merchant).transfer(merchantAmount);
-
-        emit InvoicePaid(invoiceId, msg.sender, msg.value);
+        emit InvoicePaid(invoiceId, msg.sender, invoice.cost);
     }
 
     function cancelInvoice(uint256 invoiceId) public {
         Invoice storage invoice = invoices[invoiceId];
 
         require(invoice.id != 0, "Invoice does not exist");
-        require(block.timestamp < invoice.expirationTime, "Invoice has expired");
         require(invoice.merchant == msg.sender, "Only merchant can cancel");
         require(invoice.status == Status.Pending, "Invoice is not pending");
+        require(block.timestamp < invoice.expirationTime, "Invoice has expired");
 
         invoice.status = Status.Cancelled;
 
         emit InvoiceCancelled(invoiceId);
     }
+
     function checkInvoiceStatus(uint256 invoiceId) public view returns (Status) {
+        Invoice storage invoice = invoices[invoiceId];
+        require(invoice.id != 0, "Invoice does not exist");
 
-    Invoice storage invoice = invoices[invoiceId];
+        return invoice.status;
+    }
 
-    require(invoice.id != 0, "Invoice does not exist");
-
-    return invoice.status;
-    emit InvoiceStatusChecked(invoiceId, invoice.status);
-}
     function getMerchantInvoices(address merchant) public view returns (uint256[] memory) {
-        emit InvoiceStatusChecked(0, Status.Pending);
         return merchantInvoices[merchant];
     }
 
-    function invoiceExpired(uint256 invoiceId) public view returns (bool) {
+    function isInvoiceExpired(uint256 invoiceId) public view returns (bool) {
         Invoice storage invoice = invoices[invoiceId];
-
         require(invoice.id != 0, "Invoice does not exist");
-        emit InvoiceStatusChecked(invoiceId, invoice.status);
+
         return block.timestamp >= invoice.expirationTime;
     }
 }
-
-
-
-
-
