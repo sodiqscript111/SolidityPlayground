@@ -2,13 +2,17 @@
 pragma solidity ^0.8.20;
 
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 contract CreateInvoiceERC20 {
+    using SafeERC20 for IERC20;
+
     enum Status { Pending, Paid, Cancelled }
 
     struct Invoice {
         uint256 id;
         address merchant;
+        address token;
         address payer;
         string description;
         uint256 cost;
@@ -18,8 +22,33 @@ contract CreateInvoiceERC20 {
         Status status;
     }
 
-    event InvoiceCreated(uint256 id, address merchant, uint256 cost);
-    event InvoicePaid(uint256 id, address payer, uint256 amount);
+    struct InvoiceDetailsReturn {
+        uint256 id;
+        address merchant;
+        address token;
+        address payer;
+        string description;
+        uint256 cost;
+        uint256 createdAt;
+        uint256 expirationTime;
+        uint256 paidAt;
+        Status status;
+    }
+
+    event InvoiceCreated(
+        uint256 id,
+        address merchant,
+        address token,
+        uint256 cost
+    );
+
+    event InvoicePaid(
+        uint256 id,
+        address payer,
+        address token,
+        uint256 amount
+    );
+
     event InvoiceCancelled(uint256 id);
     event FeePercentUpdated(uint256 newFeePercent);
 
@@ -30,16 +59,14 @@ contract CreateInvoiceERC20 {
 
     address public owner;
     uint256 public feePercent = 2; // 2%
-    IERC20 public paymentToken;
 
     modifier onlyOwner() {
         require(msg.sender == owner, "Only owner can perform this action");
         _;
     }
 
-    constructor(address tokenAddress) {
+    constructor() {
         owner = msg.sender;
-        paymentToken = IERC20(tokenAddress);
     }
 
     function setFeePercent(uint256 newFeePercent) public onlyOwner {
@@ -52,11 +79,13 @@ contract CreateInvoiceERC20 {
     function createInvoice(
         string memory description,
         uint256 cost,
-        uint256 duration
+        uint256 duration,
+        address tokenAddress
     ) public {
         require(cost > 0, "Cost must be greater than zero");
         require(bytes(description).length > 0, "Add a description");
         require(duration > 0, "Duration must be greater than zero");
+        require(tokenAddress != address(0), "Invalid token address");
 
         uint256 invoiceId = nextInvoiceId;
         nextInvoiceId++;
@@ -64,6 +93,7 @@ contract CreateInvoiceERC20 {
         invoices[invoiceId] = Invoice({
             id: invoiceId,
             merchant: msg.sender,
+            token: tokenAddress,
             payer: address(0),
             description: description,
             cost: cost,
@@ -75,7 +105,7 @@ contract CreateInvoiceERC20 {
 
         merchantInvoices[msg.sender].push(invoiceId);
 
-        emit InvoiceCreated(invoiceId, msg.sender, cost);
+        emit InvoiceCreated(invoiceId, msg.sender, tokenAddress, cost);
     }
 
     function payInvoice(uint256 invoiceId) public {
@@ -89,20 +119,17 @@ contract CreateInvoiceERC20 {
         uint256 fee = (invoice.cost * feePercent) / 100;
         uint256 merchantAmount = invoice.cost - fee;
 
-        bool pulled = paymentToken.transferFrom(msg.sender, address(this), invoice.cost);
-        require(pulled, "Token payment failed");
+        IERC20 paymentToken = IERC20(invoice.token);
 
-        bool ownerPaid = paymentToken.transfer(owner, fee);
-        require(ownerPaid, "Fee transfer failed");
-
-        bool merchantPaid = paymentToken.transfer(invoice.merchant, merchantAmount);
-        require(merchantPaid, "Merchant transfer failed");
+        paymentToken.safeTransferFrom(msg.sender, address(this), invoice.cost);
+        paymentToken.safeTransfer(owner, fee);
+        paymentToken.safeTransfer(invoice.merchant, merchantAmount);
 
         invoice.payer = msg.sender;
         invoice.paidAt = block.timestamp;
         invoice.status = Status.Paid;
 
-        emit InvoicePaid(invoiceId, msg.sender, invoice.cost);
+        emit InvoicePaid(invoiceId, msg.sender, invoice.token, invoice.cost);
     }
 
     function cancelInvoice(uint256 invoiceId) public {
@@ -125,7 +152,11 @@ contract CreateInvoiceERC20 {
         return invoice.status;
     }
 
-    function getMerchantInvoices(address merchant) public view returns (uint256[] memory) {
+    function getMerchantInvoices(address merchant)
+    public
+    view
+    returns (uint256[] memory)
+    {
         return merchantInvoices[merchant];
     }
 
@@ -134,5 +165,64 @@ contract CreateInvoiceERC20 {
         require(invoice.id != 0, "Invoice does not exist");
 
         return block.timestamp >= invoice.expirationTime;
+    }
+
+    function getInvoiceDetails(uint256 invoiceId)
+    public
+    view
+    returns (InvoiceDetailsReturn memory)
+    {
+        Invoice storage invoice = invoices[invoiceId];
+        require(invoice.id != 0, "Invoice does not exist");
+
+        return InvoiceDetailsReturn({
+            id: invoice.id,
+            merchant: invoice.merchant,
+            token: invoice.token,
+            payer: invoice.payer,
+            description: invoice.description,
+            cost: invoice.cost,
+            createdAt: invoice.createdAt,
+            expirationTime: invoice.expirationTime,
+            paidAt: invoice.paidAt,
+            status: invoice.status
+        });
+    }
+}
+
+
+contract Escrow {
+    using SafeERC20 for IERC20;
+    enum Status {
+        Pending,
+        Funded,
+        Released,
+        Refunded,
+        Cancelled
+    }
+
+    struct escrow {
+        address buyer;
+        address seller;
+        address token;
+        uint256 amount;
+        Status status;
+        uint256 createdAt;
+        uint256 expirationTime;
+    }
+
+    mapping(uint256 => escrow) public invoices;
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "Only owner can perform this action");
+        _;
+    }
+
+
+    function createEscrow(address buyer, address seller, address  token, uint256 amount) onlyOwner{
+        require(token != address(0), "Invalid token address");
+        require(buyer != address (0),"Invalid buyer address");
+        require(seller != address (0),"Invalid seller address");
+
     }
 }
