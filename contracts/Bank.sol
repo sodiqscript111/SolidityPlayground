@@ -191,8 +191,15 @@ contract CreateInvoiceERC20 {
 }
 
 
+
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 contract Escrow {
     using SafeERC20 for IERC20;
+
     enum Status {
         Pending,
         Funded,
@@ -201,7 +208,8 @@ contract Escrow {
         Cancelled
     }
 
-    struct escrow {
+    struct EscrowItem {
+        uint256 id;
         address buyer;
         address seller;
         address token;
@@ -211,18 +219,107 @@ contract Escrow {
         uint256 expirationTime;
     }
 
-    mapping(uint256 => escrow) public invoices;
+    mapping(uint256 => EscrowItem) public escrows;
+
+    uint256 private nextEscrowId = 1;
+    address public owner;
+
+    event EscrowCreated(
+        uint256 id,
+        address buyer,
+        address seller,
+        address token,
+        uint256 amount
+    );
+
+    event EscrowFunded(uint256 id, address buyer, uint256 amount);
+    event EscrowReleased(uint256 id, address seller, uint256 amount);
+    event EscrowRefunded(uint256 id, address buyer, uint256 amount);
 
     modifier onlyOwner() {
         require(msg.sender == owner, "Only owner can perform this action");
         _;
     }
 
+    modifier onlyBuyer(uint256 escrowId) {
+        require(escrows[escrowId].buyer == msg.sender, "Only buyer can perform this action");
+        _;
+    }
 
-    function createEscrow(address buyer, address seller, address  token, uint256 amount) onlyOwner{
+    constructor() {
+        owner = msg.sender;
+    }
+
+    function createEscrow(
+        address buyer,
+        address seller,
+        address token,
+        uint256 amount,
+        uint256 duration
+    ) public onlyOwner {
         require(token != address(0), "Invalid token address");
-        require(buyer != address (0),"Invalid buyer address");
-        require(seller != address (0),"Invalid seller address");
+        require(buyer != address(0), "Invalid buyer address");
+        require(seller != address(0), "Invalid seller address");
+        require(amount > 0, "Amount must be greater than zero");
+        require(duration > 0, "Duration must be greater than zero");
 
+        uint256 escrowId = nextEscrowId;
+        nextEscrowId++;
+
+        escrows[escrowId] = EscrowItem({
+            id: escrowId,
+            buyer: buyer,
+            seller: seller,
+            token: token,
+            amount: amount,
+            status: Status.Pending,
+            createdAt: block.timestamp,
+            expirationTime: block.timestamp + duration
+        });
+
+        emit EscrowCreated(escrowId, buyer, seller, token, amount);
+    }
+
+    function fundEscrow(uint256 escrowId) public onlyBuyer(escrowId) {
+        EscrowItem storage escrow = escrows[escrowId];
+
+        require(escrow.id != 0, "Escrow does not exist");
+        require(escrow.status == Status.Pending, "Escrow is not pending");
+        require(block.timestamp < escrow.expirationTime, "Escrow has expired");
+
+        IERC20(escrow.token).safeTransferFrom(
+            msg.sender,
+            address(this),
+            escrow.amount
+        );
+
+        escrow.status = Status.Funded;
+
+        emit EscrowFunded(escrowId, msg.sender, escrow.amount);
+    }
+
+    function releaseEscrow(uint256 escrowId) public onlyBuyer(escrowId) {
+        EscrowItem storage escrow = escrows[escrowId];
+
+        require(escrow.id != 0, "Escrow does not exist");
+        require(escrow.status == Status.Funded, "Escrow is not funded");
+
+        IERC20(escrow.token).safeTransfer(escrow.seller, escrow.amount);
+        escrow.status = Status.Released;
+
+        emit EscrowReleased(escrowId, escrow.seller, escrow.amount);
+    }
+
+    function refundEscrow(uint256 escrowId) public onlyBuyer(escrowId) {
+        EscrowItem storage escrow = escrows[escrowId];
+
+        require(escrow.id != 0, "Escrow does not exist");
+        require(escrow.status == Status.Funded, "Escrow is not funded");
+        require(block.timestamp >= escrow.expirationTime, "Escrow has not expired");
+
+        IERC20(escrow.token).safeTransfer(escrow.buyer, escrow.amount);
+        escrow.status = Status.Refunded;
+
+        emit EscrowRefunded(escrowId, escrow.buyer, escrow.amount);
     }
 }
