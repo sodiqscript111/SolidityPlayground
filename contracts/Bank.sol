@@ -191,12 +191,6 @@ contract CreateInvoiceERC20 {
 }
 
 
-
-// SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
-
-import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
-import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 contract Escrow {
     using SafeERC20 for IERC20;
 
@@ -210,6 +204,7 @@ contract Escrow {
 
     struct EscrowItem {
         uint256 id;
+        uint256 invoiceId; // [LEARNING: 3. Cross-Referencing ID] Link this escrow to a specific invoice
         address buyer;
         address seller;
         address token;
@@ -224,8 +219,14 @@ contract Escrow {
     uint256 private nextEscrowId = 1;
     address public owner;
 
+    // [LEARNING: 1. Contract Link]
+    // The Escrow contract needs to know about the Invoice contract to interact with it.
+    // We create a public state variable of type `CreateInvoiceERC20`.
+    CreateInvoiceERC20 public invoiceContract;
+
     event EscrowCreated(
         uint256 id,
+        uint256 invoiceId,
         address buyer,
         address seller,
         address token,
@@ -246,21 +247,27 @@ contract Escrow {
         _;
     }
 
-    constructor() {
+    // [LEARNING: 2. Constructor Injection]
+    // When the Escrow contract is deployed, we pass the address of the ALREADY DEPLOYED
+    // Invoice contract. This ensures they are hard-linked from the start.
+    constructor(address _invoiceContractAddress) {
         owner = msg.sender;
+        invoiceContract = CreateInvoiceERC20(_invoiceContractAddress);
     }
 
     function createEscrow(
+        uint256 invoiceId,
         address buyer,
-        address seller,
-        address token,
-        uint256 amount,
         uint256 duration
     ) public onlyOwner {
-        require(token != address(0), "Invalid token address");
+        // [LEARNING: 4. Automated Synchronization]
+        // Instead of manually passing seller, token, and amount, we ask the Invoice Contract
+        // for these details using the given invoiceId. This prevents any human/API errors
+        // where an escrow might be created with a wrong amount compared to the invoice!
+        CreateInvoiceERC20.InvoiceDetailsReturn memory invoice = invoiceContract.getInvoiceDetails(invoiceId);
+
+        require(invoice.cost > 0, "Invalid invoice cost");
         require(buyer != address(0), "Invalid buyer address");
-        require(seller != address(0), "Invalid seller address");
-        require(amount > 0, "Amount must be greater than zero");
         require(duration > 0, "Duration must be greater than zero");
 
         uint256 escrowId = nextEscrowId;
@@ -268,16 +275,17 @@ contract Escrow {
 
         escrows[escrowId] = EscrowItem({
             id: escrowId,
+            invoiceId: invoiceId,
             buyer: buyer,
-            seller: seller,
-            token: token,
-            amount: amount,
+            seller: invoice.merchant,
+            token: invoice.token,
+            amount: invoice.cost,
             status: Status.Pending,
             createdAt: block.timestamp,
             expirationTime: block.timestamp + duration
         });
 
-        emit EscrowCreated(escrowId, buyer, seller, token, amount);
+        emit EscrowCreated(escrowId, invoiceId, buyer, invoice.merchant, invoice.token, invoice.cost);
     }
 
     function fundEscrow(uint256 escrowId) public onlyBuyer(escrowId) {
@@ -304,7 +312,16 @@ contract Escrow {
         require(escrow.id != 0, "Escrow does not exist");
         require(escrow.status == Status.Funded, "Escrow is not funded");
 
-        IERC20(escrow.token).safeTransfer(escrow.seller, escrow.amount);
+        // [LEARNING: 5. The Payment Bridge]
+        // Instead of directly sending the tokens to the seller, we need to route them
+        // through the Invoice contract so it can take the 2% fee and mark the invoice as PAID.
+        // 5a. First, we approve the Invoice contract to spend the exact escrow amount.
+        IERC20(escrow.token).approve(address(invoiceContract), escrow.amount);
+        
+        // 5b. Then we call payInvoice. Since the Escrow contract calls this, 
+        // the Escrow contract is acting as the 'msg.sender' (the payer) in the Invoice contract!
+        invoiceContract.payInvoice(escrow.invoiceId);
+        
         escrow.status = Status.Released;
 
         emit EscrowReleased(escrowId, escrow.seller, escrow.amount);
